@@ -1235,6 +1235,28 @@ class _BaseNMF(ClassNamePrefixFeaturesOutMixin, TransformerMixin, BaseEstimator,
 
         return W, H
 
+    def _warn_if_one_sided_regularization(self):
+        """Warn if only one of W and H is regularized.
+
+        This is only relevant when both W and H are estimated.
+        """
+        alpha_H = self.alpha_W if self.alpha_H == "same" else self.alpha_H
+        if (self.alpha_W == 0) == (alpha_H == 0):
+            return
+
+        regularized, unregularized = ("W", "H") if alpha_H == 0 else ("H", "W")
+        warnings.warn(
+            (
+                f"{regularized} is regularized but {unregularized} is not regularized "
+                f"(alpha_W={self.alpha_W}, alpha_H={self.alpha_H}). The penalty on "
+                f"{regularized} can be made arbitrarily small by scaling "
+                f"{regularized} down and {unregularized} up, without changing their "
+                "product. It is therefore ineffective. Set both alpha_W and alpha_H "
+                "to non-zero values to regularize the model."
+            ),
+            UserWarning,
+        )
+
     def _compute_regularization(self, X):
         """Compute scaled regularization terms."""
         n_samples, n_features = X.shape
@@ -1648,6 +1670,9 @@ class NMF(_BaseNMF):
                 "the solver may diverge. Please add small values "
                 "to X, or use a positive beta_loss."
             )
+
+        if update_H:
+            self._warn_if_one_sided_regularization()
 
         # initialize or check W and H
         W, H = self._check_w_h(X, W, H, update_H)
@@ -2241,6 +2266,9 @@ class MiniBatchNMF(_BaseNMF):
 
         n_samples = X.shape[0]
 
+        if update_H:
+            self._warn_if_one_sided_regularization()
+
         # initialize or check W and H
         W, H = self._check_w_h(X, W, H, update_H)
         H_buffer = H.copy()
@@ -2357,6 +2385,7 @@ class MiniBatchNMF(_BaseNMF):
         if not has_components:
             # This instance has not been fitted yet (fit or partial_fit)
             self._check_params(X)
+            self._warn_if_one_sided_regularization()
             _, H = self._check_w_h(X, W=W, H=H, update_H=True)
 
             self._components_numerator = H.copy()

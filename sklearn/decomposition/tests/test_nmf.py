@@ -1,5 +1,6 @@
 import re
 import sys
+import warnings
 from io import StringIO
 
 import numpy as np
@@ -1023,3 +1024,104 @@ def test_nmf_smoke(init, shape, solver):
 
     assert W.shape == (shape[0], 5)
     assert nmf.components_.shape == (5, shape[1])
+
+
+@pytest.mark.parametrize(
+    ["Estimator", "solver"],
+    [[NMF, {"solver": "cd"}], [NMF, {"solver": "mu"}], [MiniBatchNMF, {}]],
+)
+@pytest.mark.parametrize("l1_ratio", (0.0, 1.0))
+@pytest.mark.parametrize(
+    "alpha_W, alpha_H, unregularized", [(0.1, 0.0, "H"), (0.0, 0.1, "W")]
+)
+def test_nmf_one_sided_regularization_warning(
+    Estimator, solver, l1_ratio, alpha_W, alpha_H, unregularized
+):
+    # Regularizing a single factor is ineffective: its scale can be transferred to
+    # the other factor. Non-regression test for gh-30524.
+    X = np.abs(np.random.RandomState(0).randn(10, 5))
+    est = Estimator(
+        n_components=2, alpha_W=alpha_W, alpha_H=alpha_H, l1_ratio=l1_ratio, **solver
+    )
+    msg = f"{unregularized} is not regularized"
+    with pytest.warns(UserWarning, match=msg):
+        est.fit(X)
+
+    # `transform` keeps H fixed, so that the scale of W is well determined.
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        warnings.simplefilter("ignore", ConvergenceWarning)
+        est.transform(X)
+
+
+@pytest.mark.parametrize(
+    ["Estimator", "solver"],
+    [[NMF, {"solver": "cd"}], [NMF, {"solver": "mu"}], [MiniBatchNMF, {}]],
+)
+@pytest.mark.parametrize(
+    "alpha_W, alpha_H", [(0.0, "same"), (0.1, "same"), (0.0, 0.0), (0.1, 0.2)]
+)
+def test_nmf_no_one_sided_regularization_warning(Estimator, solver, alpha_W, alpha_H):
+    # No warning when both factors are regularized or when none of them is.
+    X = np.abs(np.random.RandomState(0).randn(10, 5))
+    est = Estimator(n_components=2, alpha_W=alpha_W, alpha_H=alpha_H, **solver)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        warnings.simplefilter("ignore", ConvergenceWarning)
+        est.fit(X)
+
+
+def test_minibatch_nmf_partial_fit_one_sided_regularization_warning():
+    # Only the first call to `partial_fit` warns.
+    X = np.abs(np.random.RandomState(0).randn(10, 5))
+    est = MiniBatchNMF(n_components=2, alpha_W=0.1, alpha_H=0.0)
+    with pytest.warns(UserWarning, match="H is not regularized"):
+        est.partial_fit(X)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        est.partial_fit(X)
+
+
+def test_non_negative_factorization_one_sided_regularization_warning():
+    # With `update_H=False` only W is estimated: regularizing W alone is meaningful.
+    X = np.abs(np.random.RandomState(0).randn(10, 5))
+    H = np.abs(np.random.RandomState(1).randn(2, 5))
+    params = dict(n_components=2, alpha_W=0.1, alpha_H=0.0)
+    with pytest.warns(UserWarning, match="H is not regularized"):
+        non_negative_factorization(X, **params)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        warnings.simplefilter("ignore", ConvergenceWarning)
+        non_negative_factorization(X, H=H, update_H=False, **params)
+
+
+@pytest.mark.filterwarnings("ignore:.* is not regularized:UserWarning")
+@pytest.mark.parametrize("solver", ("cd", "mu"))
+@pytest.mark.parametrize("alpha_W, alpha_H", [(0.01, 0.0), (0.0, 0.01)])
+def test_nmf_one_sided_regularization_is_ineffective(solver, alpha_W, alpha_H):
+    # Check the claim made in the warning: when a single factor is regularized, the
+    # reconstruction is the same as without regularization, contrary to what happens
+    # when both factors are regularized.
+    rng = np.random.RandomState(0)
+    X = rng.uniform(size=(30, 3)) @ rng.uniform(size=(3, 10))
+    X += 0.05 * rng.uniform(size=X.shape)
+
+    def reconstruction_err(alpha_W, alpha_H):
+        nmf = NMF(
+            n_components=3,
+            solver=solver,
+            init="nndsvda",
+            alpha_W=alpha_W,
+            alpha_H=alpha_H,
+            l1_ratio=1.0,
+            tol=1e-7,
+            max_iter=20_000,
+            random_state=0,
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", ConvergenceWarning)
+            return nmf.fit(X).reconstruction_err_
+
+    err = reconstruction_err(0.0, 0.0)
+    assert reconstruction_err(alpha_W, alpha_H) == pytest.approx(err, rel=0.1)
+    assert reconstruction_err(0.01, 0.01) > 2 * err
